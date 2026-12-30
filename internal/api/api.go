@@ -182,6 +182,12 @@ func (a *API) cached(fn func(r *http.Request) (any, error)) http.HandlerFunc {
 			a.fail(w, err)
 			return
 		}
+		// Every zoom window is its own key, so the expired ones have to go.
+		for k, e := range a.cache.entries {
+			if time.Since(e.at) >= a.cache.ttl {
+				delete(a.cache.entries, k)
+			}
+		}
 		a.cache.entries[key] = cacheEntry{at: time.Now(), body: body}
 		writeRaw(w, body)
 	}
@@ -579,16 +585,12 @@ func (a *API) devices(r *http.Request) (any, error) {
 		routeros.MetricDeviceRx: func(d *deviceView, v float64) { d.RxAvgBps = &v },
 		routeros.MetricDeviceTx: func(d *deviceView, v float64) { d.TxAvgBps = &v },
 	} {
-		series, err := a.Store.MetricTimeline(ctx, metric, "", w.since, w.until, int64(w.dur().Seconds())+1)
+		avgs, err := a.Store.MetricAverages(ctx, metric, w.since, w.until)
 		if err != nil {
 			return nil, err
 		}
-		for _, s := range series {
-			for _, b := range s.Buckets {
-				if b.Avg != nil {
-					set(get(s.Key), *b.Avg)
-				}
-			}
+		for key, v := range avgs {
+			set(get(key), v)
 		}
 	}
 	if a.Poller != nil {

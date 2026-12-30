@@ -6,6 +6,7 @@ import { lines, legend, bucketsToPoints } from "../charts.js";
 import { tile, table } from "../widgets.js";
 import { throughputChart, probeChart, scaleToggle } from "./overview.js";
 import { compareRange } from "../range.js";
+import { downBps, upBps, directed, clientsText } from "../iface.js";
 
 function viewState(state) {
   state.views.network ||= { iface: "" };
@@ -23,9 +24,9 @@ export const network = {
   render({ net, prevNet }, state, { openDrawer }) {
     const v = viewState(state);
     const sel = v.iface || net.wan;
-    const last = (b) => { for (let i = (b || []).length - 1; i >= 0; i--) if (b[i].avg !== null) return b[i].avg; return null; };
-    const peak = (b) => Math.max(0, ...(b || []).map((x) => x.max || 0));
-    const rx = net.throughput.rx, tx = net.throughput.tx;
+    const iface = net.interfaces.find((i) => i.name === sel);
+    const peak = (b) => Math.max(0, ...b.map((x) => x.max || 0));
+    const { down, up } = directed(iface, net.throughput);
     const blocks = [];
 
     if (!net.router) {
@@ -33,24 +34,24 @@ export const network = {
         h("span", { class: "muted" }, "Set MIKROTIK_URL, MIKROTIK_USER and MIKROTIK_PASSWORD to collect interface throughput, system load, connections, device bandwidth and Wi-Fi signal.")));
     } else {
       blocks.push(h("div", { class: "tiles" },
-        tile({ label: `Download on ${sel || "WAN"}`, value: fmtBps(last(rx)), detail: `Peak ${fmtBps(peak(rx))} in range`, iconName: "download", tone: "green" }),
-        tile({ label: `Upload on ${sel || "WAN"}`, value: fmtBps(last(tx)), detail: `Peak ${fmtBps(peak(tx))} in range`, iconName: "upload", tone: "violet" }),
+        tile({ label: `Download on ${sel || "WAN"}`, value: fmtBps(iface ? downBps(iface) : null), detail: `Peak ${fmtBps(peak(down))} in range`, iconName: "download", tone: "green" }),
+        tile({ label: `Upload on ${sel || "WAN"}`, value: fmtBps(iface ? upBps(iface) : null), detail: `Peak ${fmtBps(peak(up))} in range`, iconName: "upload", tone: "violet" }),
         tile({ label: "Connections", value: fmtNum(net.router.connections), detail: net.router.max_connections ? `of ${fmtNum(net.router.max_connections)} tracked` : "Tracked by the firewall", iconName: "link", tone: "blue" }),
         tile({ label: "CPU load", value: `${net.router.cpu_load}%`, detail: net.router.total_memory ? `${fmtPct(net.router.total_memory - net.router.free_memory, net.router.total_memory, 0)} memory used` : "", iconName: "cpu", tone: "sky" })));
 
       const ifaceSelect = h("select", { onchange: (e) => { v.iface = e.target.value; document.getElementById("refresh").click(); } },
-        net.interfaces.filter((i) => i.running || i.rx_bytes > 0).map((i) => h("option", { value: i.name, selected: i.name === sel }, i.wan ? `${i.name} (WAN)` : i.name)));
+        net.interfaces.filter((i) => i.running || i.rx_bytes > 0).map((i) => h("option", { value: i.name, selected: i.name === sel }, i.wan ? `${i.name} (WAN)` : i.band ? `${i.name} (${i.band})` : i.name)));
       blocks.push(h("div", { class: "card" },
         h("div", { class: "card-head" }, sectionTitle("download", "green", "Throughput", "Average per bucket as the line, the bucket's peak as the thin line above it"), h("div", { class: "head-tools" }, scaleToggle(), ifaceSelect)),
-        throughputChart(net, state, 240, prevNet)));
+        throughputChart(net, iface, state, 240, prevNet)));
 
-      blocks.push(card(sectionTitle("router", "violet", "Interfaces", `${net.interfaces.length} on ${net.router.identity}`),
+      blocks.push(card(sectionTitle("router", "violet", "Interfaces", `${net.interfaces.length} on ${net.router.identity}. Download is what the clients behind an interface receive, received and sent are the router's own counters`),
         table([
-          { label: "Interface", render: (i) => [h("button", { class: "link", onclick: () => openDrawer({ kind: "interface", key: i.name }, state) }, i.name), i.wan ? h("span", { class: "badge", style: { marginLeft: "6px" } }, "WAN") : null, i.comment ? h("span", { class: "muted" }, ` ${i.comment}`) : null] },
-          { label: "Type", cls: "muted", render: (i) => [i.type, i.link_rate ? ` ${i.link_rate}` : ""] },
+          { label: "Interface", render: (i) => [h("button", { class: "link", onclick: () => openDrawer({ kind: "interface", key: i.name }, state) }, i.name), i.wan ? h("span", { class: "badge", style: { marginLeft: "6px" } }, "WAN") : null, h("span", { class: "muted" }, ` ${i.ssid || i.comment || ""}`)] },
+          { label: "Type", cls: "muted", render: (i) => [i.type, i.link_rate ? ` ${i.link_rate}` : "", i.band ? ` ${i.band}, ${clientsText(i)}` : ""] },
           { label: "State", render: (i) => h("span", { class: "status-pill" }, h("span", { class: "dot", style: { background: i.disabled ? "var(--neutral)" : i.running ? "var(--good)" : "var(--critical)" } }), i.disabled ? "disabled" : i.running ? "running" : "down") },
-          { label: "Download", right: true, cls: "num", render: (i) => fmtBps(i.rx_bps) },
-          { label: "Upload", right: true, cls: "num", render: (i) => fmtBps(i.tx_bps) },
+          { label: "Download", right: true, cls: "num", render: (i) => fmtBps(downBps(i)) },
+          { label: "Upload", right: true, cls: "num", render: (i) => fmtBps(upBps(i)) },
           { label: "Received", right: true, cls: "num muted", render: (i) => fmtBytes(i.rx_bytes) },
           { label: "Sent", right: true, cls: "num muted", render: (i) => fmtBytes(i.tx_bytes) },
           { label: "Errors", right: true, cls: "num", render: (i) => (i.errors ? fmtInt(i.errors) : "-") },
@@ -97,7 +98,7 @@ export const network = {
         probeChart(net, 200),
         h("div", { class: "probe-grid", style: { marginTop: "14px" } }, net.probes.map((p) => {
           const lossEl = h("div");
-          draw(() => lines(lossEl, { series: [{ label: "Loss", color: "var(--critical)", points: p.loss.map((b) => ({ ts: b.ts, v: b.avg === null ? null : b.avg * 100 })) }], bucketSecs: net.bucket_secs, height: 90, yFormat: (x) => `${Math.round(x)}%`, valueFormat: (x) => `${x.toFixed(1)}%`, area: true }));
+          draw(() => lines(lossEl, { series: [{ label: "Loss", color: "var(--critical)", points: p.loss.map((b) => ({ ts: b.ts, v: b.avg === null ? null : b.avg * 100 })) }], bucketSecs: net.bucket_secs, height: 90, yFormat: (x) => `${+x.toFixed(2)}%`, valueFormat: (x) => `${x.toFixed(1)}%`, area: true }));
           return h("div", { class: "probe" },
             h("div", { class: "head" }, h("b", { class: "mono" }, `${p.target.kind} ${p.target.addr}`),
               h("span", { class: "status-pill" }, h("span", { class: "dot", style: { background: p.up ? "var(--good)" : "var(--critical)" } }), p.up ? "up" : "down", h("span", { class: "muted" }, ` since ${fmtAgo(p.since)}`))),

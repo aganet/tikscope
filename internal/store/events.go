@@ -9,7 +9,7 @@ import (
 type EventFilter struct {
 	Since    time.Time
 	Until    time.Time // zero means open-ended
-	Severity string    // info, warning, error, critical, or "problem" for warning and above
+	Severity string    // info, warning, error, critical, "problem" for warning and above, "failure" for error and above
 	Search   string    // substring of topics or message
 }
 
@@ -33,6 +33,8 @@ func (f EventFilter) where() (string, []any) {
 	case "":
 	case "problem":
 		clauses = append(clauses, "severity IN ('warning','error','critical')")
+	case "failure":
+		clauses = append(clauses, "severity IN ('error','critical')")
 	default:
 		clauses = append(clauses, "severity = ?")
 		args = append(args, f.Severity)

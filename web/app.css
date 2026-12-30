@@ -302,8 +302,11 @@ td.nowrap { white-space: nowrap; }
 .iface-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; cursor: pointer; transition: border-color .15s; }
 .iface-card:hover { border-color: var(--accent); }
 .iface-card .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
-.iface-card .head b { display: inline-flex; align-items: center; gap: 6px; }
-.iface-card .nums { font-size: 12px; color: var(--text-2); display: flex; gap: 12px; }
+.iface-card .head b { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.iface-card .head b svg { flex: none; }
+.iface-card .nums { font-size: 12px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.iface-card .nums span { white-space: nowrap; }
+.iface-card .head .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iface-card .nums b { color: var(--text); }
 
 /* wall mode */

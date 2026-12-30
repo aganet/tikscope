@@ -240,6 +240,10 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, verr)
 		return
 	}
+	// Requests that queued for the hash while others failed are locked out too.
+	if s.throttled(w, "ip:"+ip) || s.throttled(w, "user:"+username) {
+		return
+	}
 	if !ok || user.ID == 0 {
 		s.reject(w, ip, username)
 		return
@@ -307,6 +311,9 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 	ok, _, err = s.verify(user.PasswordHash, in.Current)
 	if err != nil {
 		s.internal(w, err)
+		return
+	}
+	if s.throttled(w, key) {
 		return
 	}
 	if !ok {

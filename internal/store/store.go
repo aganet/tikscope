@@ -299,8 +299,9 @@ func (s *Store) upsertHosts(hosts []Host) {
 			_, err := tx.Exec(`INSERT INTO hosts(ip, mac, name, source, updated) VALUES(?,?,?,?,?)
 				ON CONFLICT(ip) DO UPDATE SET
 					mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE hosts.mac END,
-					name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE hosts.name END,
-					source = excluded.source,
+					name = CASE WHEN excluded.name <> '' THEN excluded.name
+						WHEN excluded.mac <> '' AND hosts.mac <> '' AND excluded.mac <> hosts.mac THEN '' ELSE hosts.name END,
+					source = CASE WHEN hosts.source = 'dhcp' AND excluded.mac IN ('', hosts.mac) THEN hosts.source ELSE excluded.source END,
 					updated = excluded.updated`,
 				h.IP, h.MAC, h.Name, h.Source, now)
 			if err != nil {

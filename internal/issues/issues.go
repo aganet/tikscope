@@ -216,26 +216,25 @@ func Evaluate(ctx context.Context, st *store.Store, in Inputs) ([]Issue, error) 
 	}
 
 	// Error and critical log lines from the router, grouped by message.
-	events, _, err := st.Events(ctx, store.EventFilter{Since: now.Add(-15 * time.Minute), Severity: "problem"}, 1, 200)
+	events, _, err := st.Events(ctx, store.EventFilter{Since: now.Add(-15 * time.Minute), Severity: "failure"}, 1, 200)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]int{}
+	seen, repeats := map[string]int{}, map[int]int{} // message to its index in out, index to repeat count
 	for _, e := range events {
-		if e.Severity == "warning" || e.Router == "tikscope" {
+		if e.Router == "tikscope" {
 			continue
 		}
-		seen[e.Message]++
-		if seen[e.Message] > 1 {
+		if at, ok := seen[e.Message]; ok {
+			repeats[at]++
 			continue
 		}
+		seen[e.Message] = len(out)
 		out = append(out, Issue{Severity: e.Severity, Kind: "event", Key: e.Topics, Title: "Router logged: " + truncate(e.Message, 80),
 			Detail: fmt.Sprintf("%s, %s", e.Topics, ago(e.TS, now))})
 	}
-	for i := range out {
-		if n := seen[strings.TrimPrefix(out[i].Title, "Router logged: ")]; n > 1 {
-			out[i].Detail += fmt.Sprintf(", %d times", n)
-		}
+	for at, n := range repeats {
+		out[at].Detail += fmt.Sprintf(", %d times", n+1)
 	}
 	sortBySeverity(out)
 	return out, nil

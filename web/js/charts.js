@@ -329,18 +329,11 @@ function bridged(points) {
 // A recent-trend sparkline: the last 30 real samples, evenly spaced.
 export function sparkline(points, color, width = 120, height = 28) {
   const vals = points.filter((p) => p !== null && p !== undefined).slice(-30);
-  const present = vals;
   // Fewer than three points cannot show a trend and only leave stray marks.
-  if (present.length < 3) return null;
+  if (vals.length < 3) return null;
   const svg = h("svg:svg", { class: "sparkline", viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", "aria-hidden": "true" });
-  const max = Math.max(...present, 1), n = vals.length;
-  let d = "", open = false;
-  vals.forEach((v, i) => {
-    if (v === null) { open = false; return; }
-    const x = (i / Math.max(1, n - 1)) * width, y = height - 2 - (v / max) * (height - 4);
-    d += `${open ? " L" : " M"}${x.toFixed(1)} ${y.toFixed(1)}`;
-    open = true;
-  });
+  const max = Math.max(...vals, 1), n = vals.length;
+  const d = vals.map((v, i) => `${i ? "L" : "M"}${((i / (n - 1)) * width).toFixed(1)} ${(height - 2 - (v / max) * (height - 4)).toFixed(1)}`).join(" ");
   svg.appendChild(h("svg:path", { d, fill: "none", stroke: color, "stroke-width": "1.5", "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }));
   return svg;
 }

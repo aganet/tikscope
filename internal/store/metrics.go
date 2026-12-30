@@ -97,6 +97,26 @@ func (s *Store) MetricLatest(ctx context.Context, metric string, since time.Time
 	return out, rows.Err()
 }
 
+// MetricAverages returns the mean of every key of a metric over a window.
+func (s *Store) MetricAverages(ctx context.Context, metric string, since, until time.Time) (map[string]float64, error) {
+	rows, err := s.ro.QueryContext(ctx, `SELECT key, AVG(value) FROM metrics WHERE metric = ? AND ts >= ? AND ts <= ? GROUP BY key`,
+		metric, since.Unix(), until.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var k string
+		var v float64
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
 type Aggregate struct {
 	Avg *float64 `json:"avg"`
 	Max *float64 `json:"max"`

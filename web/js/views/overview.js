@@ -4,6 +4,7 @@ import { h, icon, card, sectionTitle } from "../dom.js";
 import { api } from "../api.js";
 import { fmtNum, fmtPct, fmtMs, fmtBps, fmtInt, fmtAgo, outcomes, outcomeTotals } from "../format.js";
 import { tile, rankedList, segmentedBar, severityDot } from "../widgets.js";
+import { flow, downBps, upBps, directed, isRadio, ifaceLabel, clientsText } from "../iface.js";
 
 const seriesColors = ["var(--viz-1)", "var(--viz-2)", "var(--viz-3)", "var(--viz-4)"];
 
@@ -66,31 +67,60 @@ function allClear() {
   return el;
 }
 
-// The WAN interface's live rate from the latest poll, falling back to the
-// last timeline bucket.
-function current(net, dir) {
-  const wan = net.interfaces.find((i) => i.wan) || net.interfaces.find((i) => i.name === net.wan);
-  if (wan) return dir === "rx" ? wan.rx_bps : wan.tx_bps;
-  const b = net.throughput[dir] || [];
-  for (let i = b.length - 1; i >= 0; i--) if (b[i].avg !== null) return b[i].avg;
+// The live rate from the latest poll, falling back to the last timeline bucket.
+function liveRate(iface, dir, buckets) {
+  if (iface) return iface[`${dir}_bps`];
+  for (let i = buckets.length - 1; i >= 0; i--) if (buckets[i].avg !== null) return buckets[i].avg;
   return null;
 }
 
 function avgPeak(buckets) {
-  return Math.max(0, ...(buckets || []).map((b) => b.avg || 0));
+  return Math.max(0, ...buckets.map((b) => b.avg || 0));
+}
+
+// What the speedometers and the main chart can show: the WAN and each Wi-Fi
+// radio. The choice is remembered.
+const sourceKey = "tikscope.source";
+
+function sources(net) {
+  return net.interfaces.filter((i) => !i.disabled && (i.wan || isRadio(i)));
+}
+
+function source(net) {
+  let name = "";
+  try { name = localStorage.getItem(sourceKey) || ""; } catch {}
+  const list = sources(net);
+  return list.find((i) => i.name === name) || list.find((i) => i.wan) || null;
+}
+
+function sourceToggle(net, cur) {
+  const list = sources(net);
+  if (list.length < 2) return null;
+  const short = (i) => (i.wan ? "WAN" : i.band || i.name);
+  const label = (i) => (list.filter((o) => short(o) === short(i)).length > 1 ? `${short(i)} ${i.ssid || i.name}` : short(i));
+  return h("div", { class: "seg-group", role: "group", "aria-label": "Interface on the speedometers and the chart" },
+    list.map((i) => h("button", { type: "button", class: cur && cur.name === i.name ? "active" : "", title: [i.name, i.ssid].filter(Boolean).join(", "), onclick: () => {
+      try { localStorage.setItem(sourceKey, i.name); } catch {}
+      document.getElementById("refresh").click();
+    } }, label(i))));
 }
 
 export function networkNow(net, state, { navigate, openDrawer }, chartHeight = 220, prevNet = null) {
-  const rx = net.throughput.rx || [], tx = net.throughput.tx || [];
-  const down = current(net, "rx"), up = current(net, "tx");
+  const src = source(net);
+  const name = src ? src.name : net.wan;
+  const f = flow(src);
+  const cur = directed(src, net.all[name]);
+  const prev = prevNet ? directed(src, prevNet.all[name]) : null;
+  const down = liveRate(src, f.down, cur.down), up = liveRate(src, f.up, cur.up);
+  const onWan = !src || src.wan;
   // Without a line speed the arc scales like the chart, to the busiest bucket
   // average, so one burst does not shrink the needle for the next day.
-  const downMax = net.limits.down || niceMax(Math.max(avgPeak(rx), down || 0, 1e6));
-  const upMax = net.limits.up || niceMax(Math.max(avgPeak(tx), up || 0, 1e6));
+  const downMax = (onWan && net.limits.down) || niceMax(Math.max(avgPeak(cur.down), down || 0, 1e6));
+  const upMax = (onWan && net.limits.up) || niceMax(Math.max(avgPeak(cur.up), up || 0, 1e6));
   const gDown = h("div"), gUp = h("div");
   draw(() => {
-    gauge(gDown, { value: down, max: downMax, label: "Download", color: "var(--viz-1)", format: fmtBps, peak: peakHold(`${net.wan}:rx`, down) });
-    gauge(gUp, { value: up, max: upMax, label: "Upload", color: "var(--viz-2)", format: fmtBps, peak: peakHold(`${net.wan}:tx`, up) });
+    gauge(gDown, { value: down, max: downMax, label: "Download", color: "var(--viz-1)", format: fmtBps, peak: peakHold(`${name}:${f.down}`, down) });
+    gauge(gUp, { value: up, max: upMax, label: "Upload", color: "var(--viz-2)", format: fmtBps, peak: peakHold(`${name}:${f.up}`, up) });
   });
   const probe = net.probes[0];
   const r = net.router;
@@ -100,34 +130,46 @@ export function networkNow(net, state, { navigate, openDrawer }, chartHeight = 2
     tile({ label: "Connections", value: fmtNum(r.connections), detail: r.max_connections ? `of ${fmtNum(r.max_connections)} tracked` : "Tracked by the firewall", iconName: "link", tone: "blue", spark: sparkline((net.system.connections || []).map((b) => b.avg), "var(--viz-1)"), onClick: () => navigate("network") }));
   const chart = h("div", { class: "fill", style: { marginTop: "16px" } });
   draw(() => {
-    const series = throughputSeries(net, state, prevNet);
+    const series = throughputSeries(cur, prev, state);
     lines(chart, { series, bucketSecs: net.bucket_secs, height: chartHeight, yFormat: (v) => fmtBps(v), valueFormat: fmtBps, band: true, scale: chartScale() });
     chart.appendChild(legend(series, true));
   });
+  const rates = `Live rate from the last poll, ${bucketText(net.bucket_secs)} averages and peaks on the chart`;
+  const head = onWan
+    ? sectionTitle("download", "green", `${r.identity} on ${net.wan || "WAN"}`, rates)
+    : sectionTitle("wifi", "sky", `${ifaceLabel(src)} on ${r.identity}`, `${[src.ssid, src.name, clientsText(src)].filter(Boolean).join(", ")}. ${rates}`);
   return h("div", { class: "card" },
-    h("div", { class: "card-head" }, sectionTitle("download", "green", `${r.identity} on ${net.wan || "WAN"}`, `Live rate from the last poll, ${bucketText(net.bucket_secs)} averages and peaks on the chart`),
-      h("div", { class: "head-tools" }, scaleToggle(), h("button", { class: "btn small", onclick: () => navigate("network") }, "Network details"))),
+    h("div", { class: "card-head" }, head,
+      h("div", { class: "head-tools" }, sourceToggle(net, src), scaleToggle(), h("button", { class: "btn small", onclick: () => navigate("network") }, "Network details"))),
     h("div", { class: "gauges" }, gDown, gUp, stats),
     chart);
 }
 
+// The WAN first, then the radios, so a short list never drops them.
+function ifaceRank(i) {
+  return i.wan ? 0 : isRadio(i) ? 1 : 2;
+}
+
 export function interfaceCards(net, state, openDrawer, max = 8, chartHeight = 110) {
-  const shown = net.interfaces.filter((i) => !i.disabled && i.name !== "lo" && (i.running || i.rx_bps > 0 || i.tx_bps > 0)).slice(0, max);
+  const shown = net.interfaces.filter((i) => !i.disabled && i.name !== "lo" && (i.running || i.rx_bps > 0 || i.tx_bps > 0))
+    .sort((a, b) => ifaceRank(a) - ifaceRank(b)).slice(0, max);
   if (!shown.length) return null;
-  return card(sectionTitle("router", "violet", "Interfaces", `${shown.length} active of ${net.interfaces.length}`),
+  return card(sectionTitle("router", "violet", "Interfaces", `${shown.length} active of ${net.interfaces.length}, download is what the clients behind an interface receive`),
     h("div", { class: "ifaces" }, shown.map((i) => {
       const el = h("div", { class: "fill" });
-      const data = net.all[i.name] || {};
+      const data = directed(i, net.all[i.name]);
       draw(() => lines(el, { series: [
-        { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(data.rx || []) },
-        { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(data.tx || []) },
+        { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(data.down) },
+        { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(data.up) },
       ], bucketSecs: net.bucket_secs, height: chartHeight, yFormat: (v) => fmtBps(v), valueFormat: fmtBps }));
+      const radio = isRadio(i);
       return h("div", { class: "iface-card", role: "button", tabindex: 0, onclick: () => openDrawer({ kind: "interface", key: i.name }, state),
         onkeydown: (e) => { if (e.key === "Enter") openDrawer({ kind: "interface", key: i.name }, state); } },
         h("div", { class: "head" },
-          h("b", null, h("span", { class: "status-pill" }, h("span", { class: "dot", style: { background: i.running ? "var(--good)" : "var(--critical)" } })), i.name, i.wan ? h("span", { class: "badge" }, "WAN") : null),
-          h("span", { class: "muted" }, i.comment || i.type)),
-        h("div", { class: "nums" }, h("span", null, "down ", h("b", null, fmtBps(i.rx_bps))), h("span", null, "up ", h("b", null, fmtBps(i.tx_bps))), i.errors ? h("span", null, "errors ", h("b", null, fmtInt(i.errors))) : null),
+          h("b", null, h("span", { class: "status-pill" }, h("span", { class: "dot", style: { background: i.running ? "var(--good)" : "var(--critical)" } })), radio ? icon("wifi", "inline-icon") : null, ifaceLabel(i), i.wan ? h("span", { class: "badge" }, "WAN") : null),
+          h("span", { class: "muted" }, radio ? [i.ssid, i.band ? i.name : null].filter(Boolean).join(", ") || i.type : i.comment || i.type)),
+        h("div", { class: "nums" }, h("span", null, "down ", h("b", null, fmtBps(downBps(i)))), h("span", null, "up ", h("b", null, fmtBps(upBps(i)))),
+          radio ? h("span", null, "clients ", h("b", null, fmtInt(i.clients || 0))) : i.errors ? h("span", null, "errors ", h("b", null, fmtInt(i.errors))) : null),
         el);
     })));
 }
@@ -147,16 +189,15 @@ export function scaleToggle() {
     btn("auto", "Auto", "Log when bursts dwarf the usual traffic"), btn("linear", "Linear", "Linear y axis"), btn("log", "Log", "Logarithmic y axis"));
 }
 
-// The comparison line is only the download: two more dashed lines would
-// bury the live ones.
-function throughputSeries(net, state, prevNet) {
-  const rx = net.throughput.rx || [], tx = net.throughput.tx || [];
+// cur and prev are {down, up} buckets. The comparison line is only the
+// download: two more dashed lines would bury the live ones.
+function throughputSeries(cur, prev, state) {
   const series = [
-    { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(rx) },
-    { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(tx) },
+    { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(cur.down) },
+    { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(cur.up) },
   ];
-  if (prevNet && COMPARE[state.compare]) {
-    series.push({ label: `Download ${compareLabel(state)}`, color: "var(--viz-1)", dash: true, points: alignedPoints(rx, prevNet.throughput.rx, COMPARE[state.compare].secs) });
+  if (prev && COMPARE[state.compare]) {
+    series.push({ label: `Download ${compareLabel(state)}`, color: "var(--viz-1)", dash: true, points: alignedPoints(cur.down, prev.down, COMPARE[state.compare].secs) });
   }
   return series;
 }
@@ -200,10 +241,11 @@ export function dnsOverlay(dns, state, prevDns) {
   return { label: `Queries ${compareLabel(state)}`, color: "var(--text-2)", points: alignedPoints(dns.timeline, prevDns.timeline, COMPARE[state.compare].secs, "total") };
 }
 
-export function throughputChart(net, state, height = 200, prevNet = null) {
+// The chart of the interface the network API was asked for.
+export function throughputChart(net, iface, state, height = 200, prevNet = null) {
   const el = h("div");
   draw(() => {
-    const series = throughputSeries(net, state, prevNet);
+    const series = throughputSeries(directed(iface, net.throughput), prevNet ? directed(iface, prevNet.throughput) : null, state);
     lines(el, { series, bucketSecs: net.bucket_secs, height, yFormat: (v) => fmtBps(v), valueFormat: fmtBps, band: true, scale: chartScale() });
     el.appendChild(legend(series, true));
   });

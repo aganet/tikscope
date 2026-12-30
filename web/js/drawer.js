@@ -7,6 +7,7 @@ import { stackedBars, lines, legend, bucketsToPoints, hideTooltip } from "./char
 import { rankedList, queriesTable, pager } from "./widgets.js";
 import { wifiBars } from "./views/devices.js";
 import { chartScale } from "./views/overview.js";
+import { directed, clientsText } from "./iface.js";
 import { replaceLocation, pushLocation } from "./app.js";
 
 const el = () => document.getElementById("drawer");
@@ -123,7 +124,7 @@ async function clientDetail(ip, state, signal) {
   return [
     ...title(ip, [dev && dev.name ? dev.name : info && info.name ? info.name : "Unnamed device",
       (dev && dev.mac) || (info && info.mac) ? h("span", { class: "mono muted" }, `  ${(dev && dev.mac) || info.mac}`) : null,
-      dev && dev.wifi ? h("span", { class: "muted" }, "  ", wifiBars(dev.wifi.signal_dbm), `${dev.wifi.signal_dbm} dBm on ${dev.wifi.interface}`) : null]),
+      dev && dev.wifi ? h("span", { class: "muted" }, "  ", wifiBars(dev.wifi.signal_dbm), `${dev.wifi.signal_dbm} dBm on ${[dev.wifi.band, dev.wifi.interface].filter(Boolean).join(", ")}`) : null]),
     stats([
       ["Queries", info ? fmtInt(info.count) : "0"],
       ["Domains", info ? fmtInt(info.domains) : "0"],
@@ -194,23 +195,24 @@ async function interfaceDetail(name, state, signal) {
     api.metrics("iface.link_downs", name, state.range, signal),
   ]);
   const iface = net.interfaces.find((i) => i.name === name) || {};
+  const { down, up } = directed(iface, net.throughput);
   const chart = h("div");
   draw(() => {
     const series = [
-      { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(net.throughput.rx || []) },
-      { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(net.throughput.tx || []) },
+      { label: "Download", color: "var(--viz-1)", points: bucketsToPoints(down) },
+      { label: "Upload", color: "var(--viz-2)", points: bucketsToPoints(up) },
     ];
     lines(chart, { series, bucketSecs: net.bucket_secs, height: 200, yFormat: (v) => fmtBps(v), valueFormat: fmtBps, band: true, scale: chartScale() });
     chart.appendChild(legend(series, true));
   });
   const sum = (m) => (m.series[0] ? m.series[0].buckets.reduce((a, b) => a + (b.avg || 0) * b.n, 0) : 0);
-  const peak = (b) => Math.max(0, ...(b || []).map((x) => x.max || 0));
+  const peak = (b) => Math.max(0, ...b.map((x) => x.max || 0));
   return [
-    ...title(name, [iface.type || "interface", iface.link_rate ? ` ${iface.link_rate}${iface.duplex ? " " + iface.duplex + " duplex" : ""}` : "", iface.comment ? `, ${iface.comment}` : "", iface.wan ? " (WAN)" : ""]),
+    ...title(name, [iface.type || "interface", iface.band ? ` ${iface.band}` : "", iface.ssid ? `, ${iface.ssid}, ${clientsText(iface)}` : "", iface.link_rate ? ` ${iface.link_rate}${iface.duplex ? " " + iface.duplex + " duplex" : ""}` : "", iface.comment ? `, ${iface.comment}` : "", iface.wan ? " (WAN)" : ""]),
     stats([
       ["State", iface.disabled ? "disabled" : iface.running ? "running" : "down"],
-      ["Peak download", fmtBps(peak(net.throughput.rx))],
-      ["Peak upload", fmtBps(peak(net.throughput.tx))],
+      ["Peak download", fmtBps(peak(down))],
+      ["Peak upload", fmtBps(peak(up))],
       ["Received total", fmtBytes(iface.rx_bytes || 0)],
       ["Sent total", fmtBytes(iface.tx_bytes || 0)],
       ["Errors in range", fmtInt(sum(errs))],

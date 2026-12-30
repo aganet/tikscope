@@ -40,7 +40,7 @@ type Pool struct {
 	UsedPct float64 `json:"used_pct"`
 }
 
-var reDuration = regexp.MustCompile(`(\d+)(w|d|h|m|s|ms)`)
+var reDuration = regexp.MustCompile(`(\d+)(ms|w|d|h|m|s)`)
 
 // parseDuration reads RouterOS durations such as "1w2d3h4m5s" or "12m3s450ms".
 func parseDuration(s string) (time.Duration, bool) {
@@ -269,9 +269,27 @@ func (p *Poller) pollEthernet(ctx context.Context, snap *Snapshot, _ time.Time) 
 		}
 		p.rates[r.Name] = [2]string{r.Rate, duplex}
 	}
-	for i := range snap.Interfaces {
-		if r, ok := p.rates[snap.Interfaces[i].Name]; ok {
-			snap.Interfaces[i].LinkRate, snap.Interfaces[i].Duplex = r[0], r[1]
+	return nil
+}
+
+// pollBridge notes the bridges and their ports: the side the clients are on.
+func (p *Poller) pollBridge(ctx context.Context, _ *Snapshot, _ time.Time) error {
+	var ports []struct {
+		Interface string `json:"interface"`
+		Bridge    string `json:"bridge"`
+		Disabled  string `json:"disabled"`
+	}
+	if err := p.client.Get(ctx, "/interface/bridge/port", &ports); err != nil {
+		var nf NotFound
+		if errors.As(err, &nf) {
+			return nil
+		}
+		return err
+	}
+	p.lan = map[string]bool{}
+	for _, port := range ports {
+		if !isTrue(port.Disabled) {
+			p.lan[port.Interface], p.lan[port.Bridge] = true, true
 		}
 	}
 	return nil
